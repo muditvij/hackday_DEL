@@ -1,0 +1,11 @@
+customer_id,first_name,email,signup_date,account_status,monthly_spend
+1001,Alice,alice@gmail.com,2023-01-15,Active,89.50
+1002,Bob,bob@yahoo.com,2023-02-20,Active,120.00
+1003,Charlie,charlie@outlook.com,2023-03-05,Pending,45.00
+1004,David,,2023-03-12,Active,
+1005,Eve,eve@gmail.com,2023-04-01,Suspended,150.00
+1006,Frank,frank@company.com,2023-04-18,Active,75.25
+1007,Grace,,2023-05-02,Pending,
+1008,Henry,henry@live.com,2023-05-19,Active,110.00
+1009,Ivy,ivy@domain.com,2023-06-03,Active,95.50
+1010,Jack,jack@gmail.com,2023-06-25,Suspended,200.00
