@@ -154,8 +154,24 @@ html, body, [class*="css"] {
 """, unsafe_allow_html=True)
 
 # --- Session State Initialization ---
+def _parse_api_key_string(raw_keys: str) -> List[str]:
+    if not raw_keys:
+        return []
+
+    normalized_keys = raw_keys.replace("\n", ",").replace(";", ",")
+    return [key.strip() for key in normalized_keys.split(",") if key.strip()]
+
+
+def _load_initial_api_key_string() -> str:
+    for env_name in ("GEMINI_API_KEYS", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GEMINI_API_KEY"):
+        env_value = os.environ.get(env_name, "").strip()
+        if env_value:
+            return env_value
+    return ""
+
+
 if 'api_keys_str' not in st.session_state:
-    st.session_state.api_keys_str = os.environ.get("GEMINI_API_KEYS", "")
+    st.session_state.api_keys_str = _load_initial_api_key_string()
 
 if 'fallback_logs' not in st.session_state:
     st.session_state.fallback_logs = []
@@ -183,7 +199,7 @@ if 'df' not in st.session_state:
 
 # --- Decoupled Router Provider ---
 def get_router() -> GeminiRouter:
-    keys_list = [k.strip() for k in st.session_state.api_keys_str.split(",") if k.strip()]
+    keys_list = _parse_api_key_string(st.session_state.api_keys_str)
     
     def log_callback(message: str, model: str, key_idx: int, is_warning: bool):
         log_entry = {
@@ -218,14 +234,14 @@ st.sidebar.caption("Intelligent Schema Enrichment & Fallback Broker")
 input_keys = st.sidebar.text_input(
     "🔑 Google API Key(s)",
     value=st.session_state.api_keys_str,
-    help="Enter a single API key, or a comma-separated list of fallback keys (key1, key2, key3)",
-    placeholder="AIzaSy...",
+    help="Enter one API key, or multiple fallback keys separated by commas, semicolons, or newlines.",
+    placeholder="Paste your Gemini API key here",
     type="password"
 )
 
 if input_keys != st.session_state.api_keys_str:
     st.session_state.api_keys_str = input_keys
-    router.update_keys([k.strip() for k in input_keys.split(",") if k.strip()])
+    router.update_keys(_parse_api_key_string(input_keys))
     st.sidebar.success("🔑 API Keys updated!")
 
 # Active Router Status Display

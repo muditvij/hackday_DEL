@@ -108,8 +108,8 @@ To enrich your database schema and chat with your datasets, you will need a Gemi
 1. Open your browser and go to [Google AI Studio](https://aistudio.google.com/).
 2. Log in with your standard Google (Gmail) account.
 3. Click the blue **Create API Key** button.
-4. Copy the generated key (it starts with `AIzaSy...`).
-5. You can enter this key directly into the **LexiData Dashboard** sidebar once the app loads, OR you can set it globally in your terminal before running:
+4. Copy the generated key and keep it private.
+5. You can enter this key directly into the **LexiData Dashboard** sidebar once the app loads, OR you can set it globally in your terminal before running. The app accepts a single key or multiple fallback keys separated by commas, semicolons, or newlines.
    * **For Command Prompt (cmd):**
      ```cmd
      set GEMINI_API_KEYS=your_api_key_here
@@ -118,6 +118,7 @@ To enrich your database schema and chat with your datasets, you will need a Gemi
      ```powershell
      $env:GEMINI_API_KEYS="your_api_key_here"
      ```
+    * **Also supported:** `GEMINI_API_KEY`, `GOOGLE_API_KEY`, and `GOOGLE_GEMINI_API_KEY`.
 
 ---
 
