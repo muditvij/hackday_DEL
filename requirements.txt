@@ -3,3 +3,7 @@ streamlit
 pandas
 numpy
 pydantic
+python-dotenv
+matplotlib
+requests
+seaborn

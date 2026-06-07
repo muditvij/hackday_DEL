@@ -2,6 +2,10 @@ import os
 import sys
 import json
 import pandas as pd
+from dotenv import load_dotenv
+
+# Load environment variables
+load_dotenv()
 
 # Ensure current directory is on python path
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
@@ -39,7 +43,13 @@ def main():
     
     # 3. Initialize Fallback Router & Mock Dictionary
     print("\n[STEP 3] Initializing Resilient Fallback Router")
-    api_keys = ["mock_key_1", "mock_key_2"]
+    env_keys = os.environ.get("GEMINI_API_KEYS")
+    if env_keys:
+        api_keys = [k.strip() for k in env_keys.split(",") if k.strip()]
+        print("Loaded Google API Key(s) from environment variables.")
+    else:
+        api_keys = ["mock_key_1", "mock_key_2"]
+        print("No Google API Key found in environment. Using mock key slots.")
     router = GeminiRouter(api_keys=api_keys)
     print(f"Active Model: {router.get_active_model()}")
     

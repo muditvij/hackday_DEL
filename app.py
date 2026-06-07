@@ -4,10 +4,14 @@ import io
 import json
 import pandas as pd
 from pydantic import BaseModel, Field
-from typing import List, Optional
+from typing import List, Optional, Tuple, Dict, Any
+from dotenv import load_dotenv
+
+# Load environment variables from .env
+load_dotenv()
 
 # Import backend modules
-from router import GeminiRouter
+from router import GeminiRouter, clean_and_parse_json
 from profiler import profile_dataset, get_df_preview
 from rag import DictionaryRAGIndex
 from executor import execute_pandas_query
@@ -31,6 +35,12 @@ class AgentDecision(BaseModel):
     pandas_code: Optional[str] = Field(None, description="If is_data_query is True, write the precise single-expression or short script of Python/Pandas to execute on the local DataFrame named 'df' to answer the question. Example: `df['monthly_spend'].mean()`, `df.loc[df['monthly_spend'].idxmax()]`, `df[df['account_status'] == 'Suspended']`. If is_data_query is False, leave this null.")
     direct_response: Optional[str] = Field(None, description="If is_data_query is False, write the direct conversational response to the user's schema query. If is_data_query is True, write a brief conversational summary of what code you are generating.")
 
+class AgentStep(BaseModel):
+    thought: str = Field(description="Internal thought process explaining what you need to do next and why.")
+    action: str = Field(description="The action to take. Must be one of: 'search_dictionary', 'execute_pandas_query', 'get_dataset_schema', 'save_dataset_changes', 'respond'.")
+    action_input: str = Field(description="The input string to feed into the tool. For search_dictionary, a search query. For execute_pandas_query, python pandas code. For get_dataset_schema or save_dataset_changes, keep empty. For respond, the final conversational response to the user.")
+
+
 # Page configuration
 st.set_page_config(
     page_title="LexiData AI — Intelligent Data Dictionary Agent",
@@ -49,6 +59,20 @@ html, body, [class*="css"] {
     font-family: 'Outfit', -apple-system, BlinkMacSystemFont, sans-serif !important;
 }
 
+/* Obsidian Space theme container styles */
+.stApp {
+    background: linear-gradient(135deg, #090c15 0%, #111424 50%, #07090f 100%) !important;
+    color: #f3f4f6 !important;
+}
+
+/* Hide Streamlit components */
+header {
+    background-color: transparent !important;
+}
+footer {
+    visibility: hidden !important;
+}
+
 /* Custom Gradient Header Text */
 .glow-text {
     background: linear-gradient(135deg, #a5b4fc 0%, #c084fc 50%, #818cf8 100%);
@@ -59,32 +83,34 @@ html, body, [class*="css"] {
 
 /* Glassmorphic Container Cards */
 .glass-card {
-    background: rgba(22, 28, 45, 0.4);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
+    background: rgba(17, 24, 39, 0.45);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
     border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 12px;
+    border-radius: 16px;
     padding: 1.5rem;
     margin-bottom: 1.2rem;
-    box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.25);
-    transition: transform 0.2s ease, border-color 0.2s ease;
+    box-shadow: 0 10px 40px 0 rgba(0, 0, 0, 0.3);
+    transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.3s ease, box-shadow 0.3s ease;
 }
 .glass-card:hover {
-    transform: translateY(-2px);
-    border-color: rgba(139, 92, 246, 0.3);
+    transform: translateY(-3px);
+    border-color: rgba(139, 92, 246, 0.4);
+    box-shadow: 0 15px 45px 0 rgba(139, 92, 246, 0.15);
 }
 
 /* Glowing Badges */
 .badge {
     display: inline-block;
-    padding: 3px 8px;
-    border-radius: 6px;
+    padding: 4px 10px;
+    border-radius: 8px;
     font-size: 0.75rem;
     font-weight: 600;
     margin-right: 6px;
     margin-bottom: 6px;
     text-transform: uppercase;
     letter-spacing: 0.05em;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.2);
 }
 .badge-pii {
     background: rgba(239, 68, 68, 0.15);
@@ -107,41 +133,74 @@ html, body, [class*="css"] {
     border: 1px solid rgba(59, 130, 246, 0.3);
 }
 
-/* Sidebar Dashboard status styles */
+/* Sidebar Styling overrides */
+section[data-testid="stSidebar"] {
+    background-color: #0b0e17 !important;
+    border-right: 1px solid rgba(255, 255, 255, 0.05) !important;
+}
+
 .sidebar-status-box {
-    background: rgba(255, 255, 255, 0.03);
-    border: 1px solid rgba(255, 255, 255, 0.05);
-    border-radius: 8px;
-    padding: 10px;
-    margin-bottom: 12px;
+    background: rgba(139, 92, 246, 0.05);
+    border: 1px solid rgba(139, 92, 246, 0.2);
+    border-radius: 12px;
+    padding: 12px;
+    margin-bottom: 16px;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
 }
-.pulse-green {
-    display: inline-block;
-    width: 10px;
-    height: 10px;
-    border-radius: 50%;
-    background: #10b981;
-    box-shadow: 0 0 8px #10b981;
+
+/* Tabs styling */
+button[data-baseweb="tab"] {
+    border-radius: 10px !important;
+    background-color: rgba(255, 255, 255, 0.02) !important;
+    border: 1px solid rgba(255, 255, 255, 0.05) !important;
+    color: #9ca3af !important;
+    padding: 10px 20px !important;
+    margin-right: 8px !important;
+    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1) !important;
 }
-.pulse-amber {
-    display: inline-block;
-    width: 10px;
-    height: 10px;
-    border-radius: 50%;
-    background: #f59e0b;
-    box-shadow: 0 0 8px #f59e0b;
+button[data-baseweb="tab"]:hover {
+    background-color: rgba(139, 92, 246, 0.1) !important;
+    color: #c084fc !important;
+    border-color: rgba(139, 92, 246, 0.3) !important;
+}
+button[data-baseweb="tab"][aria-selected="true"] {
+    background: linear-gradient(135deg, rgba(139, 92, 246, 0.25) 0%, rgba(99, 102, 241, 0.25) 100%) !important;
+    color: #ffffff !important;
+    border-color: rgba(139, 92, 246, 0.6) !important;
+    box-shadow: 0 0 15px rgba(139, 92, 246, 0.25) !important;
+}
+
+/* Custom premium buttons */
+.stButton > button {
+    background: linear-gradient(135deg, #6d28d9 0%, #4f46e5 100%) !important;
+    color: white !important;
+    border: none !important;
+    border-radius: 10px !important;
+    font-weight: 600 !important;
+    padding: 10px 24px !important;
+    box-shadow: 0 4px 15px 0 rgba(109, 40, 217, 0.25) !important;
+    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1) !important;
+}
+.stButton > button:hover {
+    transform: translateY(-2px) !important;
+    box-shadow: 0 8px 24px 0 rgba(109, 40, 217, 0.45) !important;
+    color: white !important;
+}
+.stButton > button:active {
+    transform: translateY(0px) !important;
 }
 
 /* Sub-card statistics layout */
 .stat-box {
     text-align: center;
-    padding: 10px;
+    padding: 12px;
     background: rgba(255, 255, 255, 0.02);
-    border-radius: 6px;
-    border: 1px solid rgba(255, 255, 255, 0.04);
+    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    box-shadow: inset 0 2px 4px rgba(0,0,0,0.1);
 }
 .stat-val {
-    font-size: 1.5rem;
+    font-size: 1.6rem;
     font-weight: 700;
     color: #a78bfa;
 }
@@ -149,29 +208,30 @@ html, body, [class*="css"] {
     font-size: 0.75rem;
     color: #9ca3af;
     text-transform: uppercase;
+    letter-spacing: 0.05em;
+}
+
+/* Custom Scrollbars */
+::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+}
+::-webkit-scrollbar-track {
+    background: rgba(255, 255, 255, 0.01);
+}
+::-webkit-scrollbar-thumb {
+    background: rgba(139, 92, 246, 0.25);
+    border-radius: 10px;
+}
+::-webkit-scrollbar-thumb:hover {
+    background: rgba(139, 92, 246, 0.45);
 }
 </style>
 """, unsafe_allow_html=True)
 
 # --- Session State Initialization ---
-def _parse_api_key_string(raw_keys: str) -> List[str]:
-    if not raw_keys:
-        return []
-
-    normalized_keys = raw_keys.replace("\n", ",").replace(";", ",")
-    return [key.strip() for key in normalized_keys.split(",") if key.strip()]
-
-
-def _load_initial_api_key_string() -> str:
-    for env_name in ("GEMINI_API_KEYS", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GEMINI_API_KEY"):
-        env_value = os.environ.get(env_name, "").strip()
-        if env_value:
-            return env_value
-    return ""
-
-
 if 'api_keys_str' not in st.session_state:
-    st.session_state.api_keys_str = _load_initial_api_key_string()
+    st.session_state.api_keys_str = os.environ.get("GEMINI_API_KEYS", "")
 
 if 'fallback_logs' not in st.session_state:
     st.session_state.fallback_logs = []
@@ -199,7 +259,7 @@ if 'df' not in st.session_state:
 
 # --- Decoupled Router Provider ---
 def get_router() -> GeminiRouter:
-    keys_list = _parse_api_key_string(st.session_state.api_keys_str)
+    keys_list = [k.strip() for k in st.session_state.api_keys_str.split(",") if k.strip()]
     
     def log_callback(message: str, model: str, key_idx: int, is_warning: bool):
         log_entry = {
@@ -226,79 +286,351 @@ def get_router() -> GeminiRouter:
 
 router = get_router()
 
-# --- SIDEBAR: API Status Dashboard ---
-st.sidebar.title("🔮 LexiData Dashboard")
-st.sidebar.caption("Intelligent Schema Enrichment & Fallback Broker")
+# --- Agent Tools & Reasoning Loop ---
 
-# Comma-separated API Keys inputs
-input_keys = st.sidebar.text_input(
-    "🔑 Google API Key(s)",
-    value=st.session_state.api_keys_str,
-    help="Enter one API key, or multiple fallback keys separated by commas, semicolons, or newlines.",
-    placeholder="Paste your Gemini API key here",
-    type="password"
+def tool_search_dictionary(query: str) -> str:
+    """Searches the data dictionary and returns matching columns formatted as text."""
+    if not st.session_state.data_dictionary:
+        return "Error: No data dictionary has been compiled yet. Please upload a dataset and click 'Compile AI Data Dictionary' in Tab 1."
+    
+    rag_idx = st.session_state.rag_index
+    if rag_idx is None:
+        try:
+            rag_idx = DictionaryRAGIndex(st.session_state.data_dictionary)
+            rag_idx.build_index(router)
+            st.session_state.rag_index = rag_idx
+        except Exception as e:
+            return f"Error building RAG index: {str(e)}"
+            
+    matches = rag_idx.search(query, router, k=5)
+    if not matches:
+        return f"No matching columns found in dictionary for query '{query}'."
+        
+    result_str = "Matching columns found in the data dictionary:\n"
+    for idx, (col, score) in enumerate(matches):
+        result_str += (
+            f"- Column: `{col.get('column_name', '')}` | Title: '{col.get('business_title', '')}' | "
+            f"Type: {col.get('logical_type', '')} | PII: {col.get('is_pii', False)} ({col.get('pii_category') or 'N/A'}) | "
+            f"Warning: {col.get('data_quality_warning') or 'None'} | Matching Confidence: {score:.2f}\n"
+            f"  Description: {col.get('description', '')}\n"
+        )
+    return result_str
+
+def tool_execute_pandas_query(code: str) -> str:
+    """Executes a Pandas query on the loaded dataframe 'df'."""
+    if st.session_state.df is None:
+        return "Error: No dataset has been loaded in memory. Please upload a dataset in Tab 1."
+    return execute_pandas_query(code, st.session_state.df)
+
+def tool_get_dataset_schema() -> str:
+    """Gets the dataset schema overview (columns, native types, null percentage, row count)."""
+    if st.session_state.schema_digest:
+        digest = st.session_state.schema_digest
+    elif st.session_state.df is not None:
+        try:
+            digest = {
+                "file_name": st.session_state.uploaded_file_name or "dataset",
+                "total_rows": len(st.session_state.df),
+                "total_columns": len(st.session_state.df.columns),
+                "columns": [
+                    {
+                        "column_name": str(col),
+                        "native_type": str(st.session_state.df[col].dtype),
+                        "null_percentage": round((st.session_state.df[col].isnull().sum() / len(st.session_state.df)) * 100, 2),
+                        "unique_count": int(st.session_state.df[col].nunique())
+                    }
+                    for col in st.session_state.df.columns
+                ]
+            }
+        except Exception as e:
+            return f"Error profiling schema: {str(e)}"
+    else:
+        return "Error: No dataset has been loaded."
+        
+    return json.dumps(digest, indent=2)
+
+def tool_save_dataset_changes(dummy_input: str = "") -> str:
+    """Saves the current DataFrame in memory back to the file on disk, making all changes permanent."""
+    if st.session_state.df is None:
+        return "Error: No active dataset loaded to save."
+    filename = st.session_state.uploaded_file_name or "dataset.csv"
+    try:
+        # Write to disk
+        if filename.lower().endswith('.csv'):
+            st.session_state.df.to_csv(filename, index=False)
+        elif filename.lower().endswith('.json'):
+            st.session_state.df.to_json(filename, orient='records', indent=2)
+        else:
+            st.session_state.df.to_csv(filename, index=False)
+            
+        # Update cached bytes and profile digest
+        buffer = io.BytesIO()
+        if filename.lower().endswith('.csv'):
+            st.session_state.df.to_csv(buffer, index=False)
+        elif filename.lower().endswith('.json'):
+            st.session_state.df.to_json(buffer, orient='records', indent=2)
+        st.session_state.uploaded_file_bytes = buffer.getvalue()
+        
+        from profiler import profile_dataset
+        st.session_state.schema_digest = profile_dataset(
+            st.session_state.uploaded_file_bytes, filename
+        )
+        
+        return f"Success: Modified dataset successfully saved back to original file '{filename}' on disk, and schema profiles have been updated."
+    except Exception as e:
+        return f"Error saving dataset changes to disk: {str(e)}"
+
+def run_agentic_loop(user_query: str, chat_history: List[Dict[str, str]]) -> Tuple[str, List[Dict[str, Any]]]:
+    steps = []
+    
+    # Format chat history for context
+    history_str = ""
+    for turn in chat_history[-6:]:
+        role = "User" if turn['role'] == 'user' else "Assistant"
+        history_str += f"{role}: {turn['content']}\n"
+        
+    # Standard tools overview
+    tools_desc = (
+        "You have access to the following tools to assist you:\n"
+        "1. `search_dictionary`: Use this to search the data dictionary schema for specific columns, business titles, descriptions, PII flags, or warnings. Input: A natural language search query.\n"
+        "2. `execute_pandas_query`: Use this to run python/pandas operations (counts, filters, calculations, averages) or render visualizations (graphs, charts) on the complete file dataframe. The dataframe is in memory as a local variable named 'df'. You can call Streamlit functions (like st.line_chart, st.bar_chart, st.scatter_chart) or generate matplotlib plots directly to draw graphs inside the interface. Input: A Python expression or code snippet.\n"
+        "3. `get_dataset_schema`: Use this to retrieve the general structure of the dataset (row/column count, list of columns, native types, null percentage). Input: None (leave input empty).\n"
+        "4. `save_dataset_changes`: Use this to save all in-memory changes or edits made to the DataFrame back to the original file on disk. Input: None (leave input empty).\n"
+        "5. `respond`: Use this when you have collected enough information to compile the final conversational response to the user. Input: The complete final response string."
+    )
+    
+    system_instruction = (
+        "You are Lexi, the intelligent AI Agent for LexiData AI.\n"
+        "Your goal is to answer the user's question by thinking step-by-step and executing actions using the tools provided.\n"
+        "You MUST respond ONLY with a JSON object matching the AgentStep schema.\n"
+        "Ensure you call the tools appropriately based on what is needed. If you need to write Pandas code, check columns in the dictionary first to avoid KeyError. If you get an execution error, read the observation and correct your code in the next step."
+    )
+    
+    max_steps = 5
+    
+    for step_num in range(max_steps):
+        steps_history_str = ""
+        for idx, step in enumerate(steps):
+            steps_history_str += (
+                f"--- Step {idx+1} ---\n"
+                f"Thought: {step['thought']}\n"
+                f"Action: {step['action']}\n"
+                f"Action Input: {step['action_input']}\n"
+                f"Observation: {step['observation']}\n"
+            )
+            
+        prompt = (
+            f"=== USER CONVERSATION HISTORY ===\n{history_str}\n"
+            f"=== USER QUESTION ===\n{user_query}\n\n"
+            f"=== AVAILABLE TOOLS ===\n{tools_desc}\n\n"
+            f"=== PREVIOUS AGENT STEPS IN THIS TURN ===\n{steps_history_str or 'No steps taken yet.'}\n\n"
+            f"Provide your next step. If you have the answer, use the 'respond' action."
+        )
+        
+        with st.spinner(f"🧠 Step {step_num+1}: Thinking..."):
+            try:
+                response_raw = router.generate_content(
+                    prompt=prompt,
+                    response_schema=AgentStep,
+                    system_instruction=system_instruction
+                )
+                
+                step_data = clean_and_parse_json(response_raw)
+                thought = step_data.get("thought", "")
+                action = step_data.get("action", "respond")
+                action_input = step_data.get("action_input", "")
+            except Exception as e:
+                thought = f"Encountered error while processing step: {str(e)}"
+                action = "respond"
+                action_input = f"I apologize, but I encountered an error during my reasoning loop: {str(e)}"
+                
+        observation = ""
+        if action == "respond":
+            steps.append({
+                "thought": thought,
+                "action": action,
+                "action_input": action_input,
+                "observation": "Final response delivered to user."
+            })
+            return action_input, steps
+            
+        elif action == "search_dictionary":
+            with st.spinner(f"🔍 Step {step_num+1}: Searching dictionary for '{action_input}'..."):
+                observation = tool_search_dictionary(action_input)
+                
+        elif action == "execute_pandas_query":
+            with st.spinner(f"💻 Step {step_num+1}: Running query `{action_input}`..."):
+                observation = tool_execute_pandas_query(action_input)
+                
+        elif action == "get_dataset_schema":
+            with st.spinner(f"📋 Step {step_num+1}: Loading schema overview..."):
+                observation = tool_get_dataset_schema()
+                
+        elif action == "save_dataset_changes":
+            with st.spinner(f"💾 Step {step_num+1}: Saving modifications to disk..."):
+                observation = tool_save_dataset_changes()
+                
+        else:
+            observation = f"Error: Unknown tool '{action}'."
+            
+        steps.append({
+            "thought": thought,
+            "action": action,
+            "action_input": action_input,
+            "observation": observation
+        })
+        
+        # Render step results immediately in Streamlit status box
+        with st.status(f"⚙️ Step {step_num+1}: {thought[:60]}...", expanded=False):
+            st.markdown(f"**Thought:** {thought}")
+            st.markdown(f"**Tool:** `{action}`")
+            st.markdown(f"**Input:** `{action_input}`")
+            st.markdown(f"**Observation:**")
+            st.code(observation, language="text" if action != "execute_pandas_query" else "python")
+            
+    # Fallback response compilation
+    fallback_prompt = (
+        f"We hit the maximum number of reasoning steps ({max_steps}) for the query: '{user_query}'.\n"
+        f"Here is what was tried:\n{json.dumps(steps, indent=2)}\n\n"
+        f"Compile a direct response to the user explaining what you found or why you couldn't complete it."
+    )
+    
+    with st.spinner("✍️ Compiling fallback response..."):
+        fallback_response = router.generate_content(
+            prompt=fallback_prompt,
+            system_instruction="Explain clearly that you reached the reasoning limit but summarize your findings."
+        )
+        
+    return fallback_response, steps
+
+# --- SIDEBAR: Premium Connection & Guide Control Panel ---
+st.sidebar.title("🔮 LexiData Control Panel")
+st.sidebar.caption("Advanced AI Agent & Data Visualizer")
+
+# --- Provider Toggle Control ---
+st.sidebar.markdown("### ⚙️ LLM Provider Selection")
+
+default_provider_index = 0 if router.provider == "gemini" else 1
+
+provider_selection = st.sidebar.radio(
+    "Select Model Source",
+    ["Google Gemini (Cloud)", "Ollama (Local)"],
+    index=default_provider_index,
+    help="Toggle between cloud Gemini fallback endpoints and offline local models."
 )
 
-if input_keys != st.session_state.api_keys_str:
-    st.session_state.api_keys_str = input_keys
-    router.update_keys(_parse_api_key_string(input_keys))
-    st.sidebar.success("🔑 API Keys updated!")
+selected_provider = "gemini" if "Gemini" in provider_selection else "ollama"
+router.set_provider(selected_provider)
 
-# Active Router Status Display
-active_model = router.get_active_model()
-active_key_idx = router.current_key_idx
 has_keys = len(router.api_keys) > 0
 
-st.sidebar.markdown("### 📡 API Status Monitor")
+# Dynamic connection status badge
 status_html = ""
-if not has_keys:
-    status_html = '<div class="sidebar-status-box" style="border-left: 3px solid #ef4444;"><span style="color: #f87171; font-weight:600;">🔴 No API Key Loaded</span><br><small style="color:#9ca3af;">Insert key(s) to activate agent.</small></div>'
+if selected_provider == "gemini":
+    if has_keys:
+        status_html = """
+        <div class="sidebar-status-box" style="border-left: 4px solid #10b981; padding: 12px; background: rgba(16, 185, 129, 0.05);">
+            <div style="display:flex; align-items:center; gap:8px;">
+                <span style="display:inline-block; width:10px; height:10px; border-radius:50%; background:#10b981; box-shadow:0 0 8px #10b981;"></span>
+                <strong style="color: #ffffff; font-size:0.95rem;">Gemini Online</strong>
+            </div>
+            <div style="font-size:0.8rem; color:#9ca3af; margin-top:6px;">
+                Connected securely via <code>.env</code> configurations. Ready to process queries and compile dictionaries.
+            </div>
+        </div>
+        """
+    else:
+        status_html = """
+        <div class="sidebar-status-box" style="border-left: 4px solid #ef4444; padding: 12px; background: rgba(239, 68, 68, 0.05);">
+            <div style="display:flex; align-items:center; gap:8px;">
+                <span style="display:inline-block; width:10px; height:10px; border-radius:50%; background:#ef4444; box-shadow:0 0 8px #ef4444;"></span>
+                <strong style="color: #ffffff; font-size:0.95rem;">Gemini Offline</strong>
+            </div>
+            <div style="font-size:0.8rem; color:#9ca3af; margin-top:6px;">
+                No API Keys detected! Please define <code>GEMINI_API_KEYS</code> inside your <code>.env</code> file.
+            </div>
+        </div>
+        """
 else:
-    fallback_occurred = any(log.get("is_warning") for log in st.session_state.fallback_logs)
-    badge_class = "pulse-amber" if fallback_occurred else "pulse-green"
-    pulse_text = "Fallback Active" if fallback_occurred else "All Systems Operational"
-    status_html = f"""
-    <div class="sidebar-status-box" style="border-left: 3px solid {'#f59e0b' if fallback_occurred else '#10b981'};">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 4px;">
-            <strong style="color: #f3f4f6;">{pulse_text}</strong>
-            <span class="{badge_class}"></span>
+    ollama_connected = False
+    ollama_model_name = router.ollama_model
+    import requests
+    try:
+        # Ping local Ollama endpoint with short timeout
+        response = requests.get(f"{router.ollama_url}/api/tags", timeout=1.5)
+        if response.status_code == 200:
+            ollama_connected = True
+            try:
+                models_list = [m["name"] for m in response.json().get("models", [])]
+                found_model = False
+                for m in models_list:
+                    if ollama_model_name in m or m in ollama_model_name:
+                        found_model = True
+                        ollama_model_name = m # Use exact model name tag
+                        break
+                if not found_model and models_list:
+                    ollama_model_name += " (Not Pulled)"
+            except Exception:
+                pass
+    except Exception:
+        ollama_connected = False
+
+    if ollama_connected:
+        status_html = f"""
+        <div class="sidebar-status-box" style="border-left: 4px solid #10b981; padding: 12px; background: rgba(16, 185, 129, 0.05);">
+            <div style="display:flex; align-items:center; gap:8px;">
+                <span style="display:inline-block; width:10px; height:10px; border-radius:50%; background:#10b981; box-shadow:0 0 8px #10b981;"></span>
+                <strong style="color: #ffffff; font-size:0.95rem;">Ollama Connected</strong>
+            </div>
+            <div style="font-size:0.8rem; color:#9ca3af; margin-top:6px;">
+                Running locally on <code>{router.ollama_url}</code>.<br>
+                <b>Model:</b> <code style="color:#a78bfa;">{ollama_model_name}</code>
+            </div>
         </div>
-        <div style="font-size:0.85rem; color:#9ca3af; margin-top:2px;">
-            <b>Active Model:</b> <code style="color:#a78bfa;">{active_model}</code><br>
-            <b>Active Key Slot:</b> Key {active_key_idx + 1} / {len(router.api_keys)}
+        """
+    else:
+        status_html = f"""
+        <div class="sidebar-status-box" style="border-left: 4px solid #ef4444; padding: 12px; background: rgba(239, 68, 68, 0.05);">
+            <div style="display:flex; align-items:center; gap:8px;">
+                <span style="display:inline-block; width:10px; height:10px; border-radius:50%; background:#ef4444; box-shadow:0 0 8px #ef4444;"></span>
+                <strong style="color: #ffffff; font-size:0.95rem;">Ollama Offline</strong>
+            </div>
+            <div style="font-size:0.8rem; color:#9ca3af; margin-top:6px;">
+                Unreachable at <code>{router.ollama_url}</code>. Make sure Ollama desktop app is open and running.
+            </div>
         </div>
-    </div>
-    """
+        """
 st.sidebar.markdown(status_html, unsafe_allow_html=True)
 
-# Quota Fallback Simulation Widget
-st.sidebar.markdown("### 🧪 Quota Fallback Simulation")
-sim_on = st.sidebar.checkbox(
-    "Simulate '429 Quota Exceeded'",
-    value=False,
-    help="Force the next API call to return a simulated 429 error and trigger active key or model rotation immediately."
-)
-if sim_on:
-    router.simulate_429 = True
-else:
-    router.simulate_429 = False
+# Active File Metadata Card
+if st.session_state.df is not None:
+    filename = st.session_state.uploaded_file_name or "Active Dataset"
+    rows = len(st.session_state.df)
+    cols = len(st.session_state.df.columns)
+    
+    st.sidebar.markdown("### 📊 Active File Details")
+    metadata_html = f"""
+    <div style="background: rgba(255,255,255,0.02); border: 1px solid rgba(255,255,255,0.06); border-radius: 12px; padding: 12px; box-shadow: inset 0 2px 4px rgba(0,0,0,0.2);">
+        <div style="font-size:0.85rem; color:#9ca3af; margin-bottom: 4px;"><b>File:</b> <span style="color:#a78bfa; font-family:monospace;">{filename}</span></div>
+        <div style="font-size:0.85rem; color:#9ca3af; margin-bottom: 4px;"><b>Total Rows:</b> <span style="color:#f3f4f6; font-weight:600;">{rows:,}</span></div>
+        <div style="font-size:0.85rem; color:#9ca3af;"><b>Total Columns:</b> <span style="color:#f3f4f6; font-weight:600;">{cols}</span></div>
+    </div>
+    """
+    st.sidebar.markdown(metadata_html, unsafe_allow_html=True)
 
-# Sidebar Fallback logs
-st.sidebar.markdown("### 📜 Real-time Router Logs")
-with st.sidebar.expander("Show Activity Feed", expanded=False):
-    if not st.session_state.fallback_logs:
-        st.caption("No operations logged yet.")
-    else:
-        for log in reversed(st.session_state.fallback_logs):
-            time_str = log["time"]
-            msg = log["msg"]
-            is_warn = log["is_warning"]
-            color = "#f59e0b" if is_warn else "#10b981"
-            st.markdown(f'<div style="font-size: 0.75rem; border-bottom: 1px solid rgba(255,255,255,0.05); padding: 4px 0;"><span style="color:{color}; font-weight:600;">[{time_str}]</span> {msg}</div>', unsafe_allow_html=True)
-
-if st.sidebar.button("🧹 Clear Logs", use_container_width=True):
-    st.session_state.fallback_logs = []
-    st.rerun()
+# Interactive Agent Capabilities Guide
+st.sidebar.markdown("### 🤖 What Lexi Can Do")
+guide_html = """
+<div style="font-size: 0.85rem; color: #d1d5db; line-height: 1.5; background: rgba(255,255,255,0.01); border: 1px solid rgba(255,255,255,0.04); border-radius: 12px; padding: 12px;">
+    <ul style="padding-left: 18px; margin: 0;">
+        <li style="margin-bottom: 8px;">📊 <b>Data Visualizations:</b> Ask Lexi to plot charts. E.g., <i>"Create a bar chart of spend by first name"</i>.</li>
+        <li style="margin-bottom: 8px;">✍️ <b>File Editing:</b> Ask Lexi to modify values or drop columns. E.g., <i>"Capitalize first names and delete email nulls"</i>.</li>
+        <li style="margin-bottom: 8px;">💾 <b>Save Changes:</b> Ask Lexi to save edits. E.g., <i>"Make these changes permanent in my original file"</i>.</li>
+        <li>🔎 <b>Schema RAG Lookup:</b> Ask about column definitions or PII statuses.</li>
+    </ul>
+</div>
+"""
+st.sidebar.markdown(guide_html, unsafe_allow_html=True)
 
 # --- MAIN APP LAYOUT ---
 st.markdown('<h1>🔮 <span class="glow-text">LexiData AI</span></h1>', unsafe_allow_html=True)
@@ -360,7 +692,10 @@ with tab_upload:
                 st.markdown(f'<div class="stat-box"><div class="stat-val">{cols_count}</div><div class="stat-label">Total Columns</div></div>', unsafe_allow_html=True)
                 
             st.write("")
-            st.dataframe(preview_df, use_container_width=True)
+            if st.session_state.df is not None:
+                st.dataframe(st.session_state.df, width='stretch', height=400)
+            else:
+                st.dataframe(preview_df, width='stretch', height=400)
             
             st.write("")
             st.markdown("---")
@@ -368,9 +703,9 @@ with tab_upload:
             st.write("Generate high-quality business names, Descriptions, PII markers, logical types, and data quality alerts using primary and fallback Gemini APIs.")
             
             if not has_keys:
-                st.warning("⚠️ Please provide a Google API Key in the sidebar before generating the schema.")
+                st.warning("⚠️ Please define your GEMINI_API_KEYS environment variable inside the `.env` file to unlock agent capabilities.")
             else:
-                if st.button("🚀 Compile AI Data Dictionary", type="primary", use_container_width=True):
+                if st.button("🚀 Compile AI Data Dictionary", type="primary", width='stretch'):
                     try:
                         st.session_state.data_dictionary = None
                         st.session_state.rag_index = None
@@ -403,7 +738,7 @@ with tab_upload:
                                 system_instruction=system_instruction
                             )
                             
-                            parsed_data = json.loads(raw_response)
+                            parsed_data = clean_and_parse_json(raw_response)
                             st.session_state.data_dictionary = parsed_data.get("columns", [])
                             
                             with st.spinner("🧭 Creating RAG index vector embeddings for chat..."):
@@ -457,7 +792,7 @@ with tab_dictionary:
                 "pii_category": st.column_config.TextColumn("PII Category"),
                 "data_quality_warning": st.column_config.TextColumn("Data Quality Warning")
             },
-            use_container_width=True,
+            width='stretch',
             num_rows="fixed"
         )
         
@@ -484,7 +819,7 @@ with tab_dictionary:
                 data=csv_data,
                 file_name=f"lexidata_dictionary_{st.session_state.uploaded_file_name or 'dataset'}.csv",
                 mime="text/csv",
-                use_container_width=True
+                width='stretch'
             )
         with col_dl2:
             json_data = json.dumps(st.session_state.data_dictionary, indent=2).encode('utf-8')
@@ -493,7 +828,7 @@ with tab_dictionary:
                 data=json_data,
                 file_name=f"lexidata_dictionary_{st.session_state.uploaded_file_name or 'dataset'}.json",
                 mime="application/json",
-                use_container_width=True
+                width='stretch'
             )
             
         st.write("")
@@ -552,7 +887,7 @@ with tab_chat:
         cols_pills = st.columns(4)
         selected_pill = None
         for i, pill in enumerate(pills):
-            if cols_pills[i].button(pill, key=f"pill_{i}", use_container_width=True):
+            if cols_pills[i].button(pill, key=f"pill_{i}", width='stretch'):
                 selected_pill = pill
                 
         st.write("")
@@ -563,15 +898,27 @@ with tab_chat:
                 with st.chat_message(msg["role"]):
                     st.markdown(msg["content"])
                     
-                    # If this message was a Pandas data query, display code + raw logs in expander
-                    if "pandas_code" in msg:
+                    # If this message was executed using the agentic loop, show steps
+                    if "steps" in msg:
+                        with st.expander("🧠 View Agent Reasoning & Actions", expanded=False):
+                            for idx, step in enumerate(msg["steps"]):
+                                st.markdown(f"**Step {idx+1}:**")
+                                st.markdown(f"*Thought:* {step['thought']}")
+                                st.markdown(f"*Action ({step['action']}):* `{step['action_input']}`")
+                                if step['action'] != 'respond':
+                                    st.markdown(f"*Observation:*")
+                                    st.code(step["observation"], language="text" if step["action"] != "execute_pandas_query" else "python")
+                                st.markdown("---")
+                    
+                    # Fallback backward compatibility for old session data
+                    elif "pandas_code" in msg:
                         with st.expander("💻 Code Execution Sandbox Logs", expanded=False):
                             st.markdown("**Generated Pandas Expression:**")
                             st.code(msg["pandas_code"], language="python")
                             st.markdown("**Complete File Execution Result:**")
                             st.code(msg["exec_result"], language="text")
                             
-                    if "matched_cols" in msg and not msg.get("pandas_code"):
+                    if "matched_cols" in msg and "steps" not in msg:
                         with st.expander("📍 Retrieved Column Context (RAG matches)", expanded=False):
                             for col in msg["matched_cols"]:
                                 st.markdown(f"- `{col['column_name']}` ({col['business_title']}) — *{col['logical_type']}*")
@@ -590,106 +937,17 @@ with tab_chat:
                 message_placeholder = st.empty()
                 
                 try:
-                    with st.spinner("💭 Searching dictionary & evaluating reasoning..."):
-                        rag_idx = st.session_state.rag_index
-                        if rag_idx is None:
-                            rag_idx = DictionaryRAGIndex(st.session_state.data_dictionary)
-                            rag_idx.build_index(router)
-                            st.session_state.rag_index = rag_idx
-                            
-                        # Search RAG columns using our advanced Vector + Fuzzy algorithm!
-                        matches = rag_idx.search(user_query, router, k=5)
-                        matched_cols = [item[0] for item in matches]
-                        
-                        # Format matched columns for Gemini reasoning
-                        context_str = ""
-                        for idx, col in enumerate(matched_cols):
-                            context_str += (
-                                f"- Column: `{col['column_name']}` | Title: '{col['business_title']}' | Logical Type: {col['logical_type']} | PII: {col['is_pii']} | Warnings: {col['data_quality_warning'] or 'None'}\n"
-                            )
-                            
-                        history_str = ""
-                        for turn in st.session_state.chat_history[:-1][-6:]:
-                            role = "User" if turn['role'] == 'user' else "Assistant"
-                            history_str += f"{role}: {turn['content']}\n"
-                            
-                        system_prompt = (
-                            "You are Lexi, the Advanced Data Dictionary and Data Query Agent.\n"
-                            "Your job is to decide whether answering the user's question requires querying actual data row values (like averages, counts, calculations, lookups of specific cell records) or if it's a general schema question.\n\n"
-                            "You must output a JSON structure matching the AgentDecision schema:\n"
-                            "1. Set is_data_query to True if answering requires looking up, filtering, or summarizing row-level values in the DataFrame 'df'. Generate the Python Pandas code in 'pandas_code' (e.g. `df.loc[df['monthly_spend'].idxmax()]` or `df['account_status'].value_counts()`). The DataFrame variable is always named 'df'. Write a brief explanation in 'direct_response'.\n"
-                            "2. Set is_data_query to False if the question only relates to schema names, definitions, columns, or types. Provide the final response directly in 'direct_response'.\n\n"
-                            f"=== Schema Context (Matching columns) ===\n{context_str}"
-                        )
-                        
-                        prompt = (
-                            f"=== CONVERSATION HISTORY ===\n{history_str}\n"
-                            f"User Question: {user_query}\n"
-                            f"Provide your structured decision below:"
-                        )
-                        
-                        # Call router
-                        decision_raw = router.generate_content(
-                            prompt=prompt,
-                            response_schema=AgentDecision,
-                            system_instruction=system_prompt
-                        )
-                        
-                        decision = json.loads(decision_raw)
-                        
-                        is_data_query = decision.get("is_data_query", False)
-                        pandas_code = decision.get("pandas_code")
-                        direct_response = decision.get("direct_response", "")
-                        
-                        if is_data_query and pandas_code:
-                            if st.session_state.df is None:
-                                err_msg = "You asked a data-level question, but no active dataset is currently loaded in memory! Please upload a dataset in Tab 1 to enable data querying."
-                                message_placeholder.markdown(err_msg)
-                                st.session_state.chat_history.append({"role": "assistant", "content": err_msg})
-                            else:
-                                # We must execute the query locally on complete file!
-                                st.write("💻 *Generated Pandas Query:*")
-                                st.code(pandas_code, language="python")
-                                
-                                with st.spinner("⚡ Checking the complete file in memory..."):
-                                    exec_result = execute_pandas_query(pandas_code, st.session_state.df)
-                                    
-                                st.write("📝 *Execution Output:*")
-                                st.code(exec_result, language="text")
-                                
-                                # Call Gemini to synthesize a beautiful response
-                                summary_prompt = (
-                                    f"You are Lexi, the Advanced Data Dictionary and Data Query Agent.\n"
-                                    f"The user asked: '{user_query}'\n"
-                                    f"We ran the following Pandas code locally on the complete file: `{pandas_code}`\n"
-                                    f"The execution returned the following result:\n"
-                                    f"```\n{exec_result}\n```\n\n"
-                                    f"Synthesize a beautiful, conversational, and precise answer for the user based strictly on these execution results."
-                                )
-                                
-                                with st.spinner("✍️ Compiling final natural language response..."):
-                                    final_text = router.generate_content(
-                                        prompt=summary_prompt,
-                                        system_instruction="Present the query execution results in a clean, user-friendly, and professional tone. Highlight figures, values, or records returned."
-                                    )
-                                    
-                                message_placeholder.markdown(final_text)
-                                
-                                st.session_state.chat_history.append({
-                                    "role": "assistant",
-                                    "content": final_text,
-                                    "matched_cols": matched_cols,
-                                    "pandas_code": pandas_code,
-                                    "exec_result": exec_result
-                                })
-                        else:
-                            # Direct schema/meta answer
-                            message_placeholder.markdown(direct_response)
-                            st.session_state.chat_history.append({
-                                "role": "assistant",
-                                "content": direct_response,
-                                "matched_cols": matched_cols
-                            })
+                    final_response, agent_steps = run_agentic_loop(
+                        user_query=user_query,
+                        chat_history=st.session_state.chat_history[:-1]
+                    )
+                    
+                    message_placeholder.markdown(final_response)
+                    st.session_state.chat_history.append({
+                        "role": "assistant",
+                        "content": final_response,
+                        "steps": agent_steps
+                    })
                             
                 except Exception as e:
                     st.error(f"❌ Chat Query failed: {str(e)}")
